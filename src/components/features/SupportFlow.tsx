@@ -7,8 +7,6 @@ import { SupportChat } from "./SupportChat";
 import { SupportOrderSelection } from "./SupportOrderSelection";
 import { SupportUserSelection } from "./SupportUserSelection";
 
-const missingApiUrl = "Configure NEXT_PUBLIC_API_URL para acessar a API.";
-
 export const SupportFlow = () => {
 	const [users, setUsers] = useState<User[]>([]);
 	const [loadingUsers, setLoadingUsers] = useState(true);
@@ -28,35 +26,43 @@ export const SupportFlow = () => {
 		const controller = new AbortController();
 
 		const loadUsers = async () => {
-			if (!process.env.NEXT_PUBLIC_API_URL) {
-				throw new Error(missingApiUrl);
-			}
-
-			const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/users`, { signal: controller.signal }).catch(() => {
-				throw new Error("Não foi possível conectar à API de atendimento.");
-			});
-			if (!response.ok) {
-				throw new ApiError(`Não foi possível carregar os usuários (HTTP ${response.status}).`, response.status);
-			}
-			const result: User[] = await response.json();
-			if (!controller.signal.aborted) {
-				setUsers(result);
-			}
-		};
-
-		void loadUsers()
-			.catch((error: unknown) => {
-				if (!controller.signal.aborted) {
-					setUsersError(error instanceof Error ? error.message : "Não foi possível carregar os usuários.");
+			try {
+				if (!process.env.NEXT_PUBLIC_API_URL) {
+					throw new Error("Configure NEXT_PUBLIC_API_URL para acessar a API.");
 				}
-			})
-			.finally(() => {
+
+				const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/users`, {
+					signal: controller.signal,
+				}).catch(() => {
+					throw new Error("Não foi possível conectar à API de atendimento.");
+				});
+				if (!response.ok) {
+					throw new ApiError(`Não foi possível carregar os usuários (HTTP ${response.status}).`, response.status);
+				}
+
+				const result: User[] = await response.json();
+				if (!controller.signal.aborted) {
+					setUsers(result);
+				}
+			} catch (error) {
+				if (!controller.signal.aborted) {
+					if (error instanceof Error) {
+						setUsersError(error.message);
+						return;
+					} 
+					setUsersError("Não foi possível carregar os usuários.");
+				}
+			} finally {
 				if (!controller.signal.aborted) {
 					setLoadingUsers(false);
 				}
-			});
+			}
+		};
 
-		return () => controller.abort();
+		loadUsers();
+		return () => {
+			controller.abort();
+		}
 	}, [usersAttempt]);
 
 	const loadOrders = async (customerId: string) => {
@@ -71,7 +77,7 @@ export const SupportFlow = () => {
 
 		try {
 			if (!process.env.NEXT_PUBLIC_API_URL) {
-				throw new Error(missingApiUrl);
+				throw new Error("Configure NEXT_PUBLIC_API_URL para acessar a API.");
 			}
 			const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/users/${customerId}/orders`, { signal: controller.signal }).catch(() => {
 				throw new Error("Não foi possível conectar à API de atendimento.");
@@ -88,7 +94,11 @@ export const SupportFlow = () => {
 			}
 		} catch (error) {
 			if (!controller.signal.aborted) {
-				setError(error instanceof Error ? error.message : "Não foi possível carregar os pedidos.");
+				if (error instanceof Error) {
+					setError(error.message);
+					return;
+				} 
+				setError("Não foi possível carregar os pedidos.");
 			}
 		} finally {
 			if (!controller.signal.aborted) {
@@ -98,7 +108,7 @@ export const SupportFlow = () => {
 		}
 	};
 
-	const reset = () => {
+	const handleReset = () => {
 		ordersRequest.current?.abort();
 		ordersRequest.current = null;
 		setUserId("");
@@ -115,7 +125,7 @@ export const SupportFlow = () => {
 				userId={userId}
 				orderId={selectedOrder.id}
 				orderNumber={selectedOrder.number}
-				onReset={reset}
+				onReset={handleReset}
 			/>
 		);
 	}
@@ -131,7 +141,7 @@ export const SupportFlow = () => {
 				onRetry={() => {
 					void loadOrders(selectedUser.id);
 				}}
-				onBack={reset}
+				onBack={handleReset}
 			/>
 		);
 	}
