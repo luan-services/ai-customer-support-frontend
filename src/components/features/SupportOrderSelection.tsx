@@ -44,9 +44,9 @@ export const SupportOrderSelection = ({
 				</div>
 			) : orders.length ? (
 				<div className="flex flex-col gap-2 h-full overflow-y-clip w-full">
-					{orders.map(({ id, number, status }) => (
+					{orders.map(({ id, number, status, image }) => (
 						<div key={id}>
-							<OrderCard number={number} status={status} onClick={() => onSelect(id)} />
+							<OrderCard number={number} status={status} image={image} onClick={() => onSelect(id)} />
 						</div>
 					))}
 				</div>

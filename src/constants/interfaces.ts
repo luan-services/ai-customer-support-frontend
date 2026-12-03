@@ -1,8 +1,15 @@
+export interface User {
+	id: string;
+	name: string;
+	avatar: string;
+}
+
 export type OrderStatus = "PROCESSING" | "IN_TRANSIT" | "DELIVERED";
 
 export interface Order {
 	id: string;
 	number: string;
+	image: string;
 	status: OrderStatus;
 }
 
