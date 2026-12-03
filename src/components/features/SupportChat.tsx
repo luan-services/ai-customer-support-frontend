@@ -1,12 +1,11 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { SpinnerIcon } from "../icons/SpinnerIcon";
-import { Badge } from "../ui/Badge";
-import { Button } from "../ui/Button";
+import { useEffect, useRef, useState, type SubmitEvent } from "react";
+import { SpinnerIcon } from "@/src/components/icons/SpinnerIcon";
+import { Badge } from "@/src/components/ui/Badge";
+import { Button } from "@/src/components/ui/Button";
 import type {
 	Conversation,
 	ConversationTurn,
 	DraftReplyResult,
-	ReplyStatus,
 	SupportMessage,
 	SupportRequest,
 } from "@/src/constants/interfaces";
@@ -14,19 +13,14 @@ import { ApiError } from "@/src/lib/api-error";
 
 type Recovery = "retry" | "draft-reply";
 
-const missingApiUrl = "Configure NEXT_PUBLIC_API_URL para acessar a API.";
-
-const reviewRequired = (replyStatus: ReplyStatus) => replyStatus === "NEEDS_REVIEW";
-
 const getRecovery = ({ status, replyError }: SupportRequest): Recovery | null => {
 	if (status === "FAILED") {
 		return "retry";
 	}
-	return replyError ? "draft-reply" : null;
-};
-
-const handleConnectionError = () => {
-	throw new Error("Não foi possível conectar à API de atendimento.");
+	if (replyError) {
+		return "draft-reply";
+	}
+	return null;
 };
 
 function checkResponse(response: Response) {
@@ -50,13 +44,13 @@ type SupportChatProps = {
 export const SupportChat = ({ userId, orderId, orderNumber, onReset }: SupportChatProps) => {
 	const [requestId, setRequestId] = useState("");
 	const [messages, setMessages] = useState<SupportMessage[]>([]);
+	const [draft, setDraft] = useState("");
 	const [needsReview, setNeedsReview] = useState(false);
 	const [recovery, setRecovery] = useState<Recovery | null>(null);
 	const [busy, setBusy] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
-	const operationInProgress = useRef(false);
 
-	const [draft, setDraft] = useState("");
+	const operationInProgress = useRef(false);
 	const historyRef = useRef<HTMLOListElement>(null);
 	const composerDisabled = Boolean(busy || recovery === "retry");
 
@@ -67,52 +61,47 @@ export const SupportChat = ({ userId, orderId, orderNumber, onReset }: SupportCh
 		}
 	}, [messages]);
 
-	const runOperation = async (status: string, operation: () => Promise<void>) => {
+	const sendMessage = async (message: string) => {
 		if (operationInProgress.current) {
 			return false;
 		}
 		operationInProgress.current = true;
-		setBusy(status);
+		setBusy("Enviando mensagem…");
 		setError(null);
+
 		try {
 			if (!process.env.NEXT_PUBLIC_API_URL) {
-				throw new Error(missingApiUrl);
+				throw new Error("Configure NEXT_PUBLIC_API_URL para acessar a API.");
 			}
-			await operation();
-			return true;
-		} catch (error) {
-			setError(error instanceof Error ? error.message : "Não foi possível concluir a operação.");
-			return false;
-		} finally {
-			operationInProgress.current = false;
-			setBusy(null);
-		}
-	};
 
-	const sendMessage = async (message: string) => {
-		return runOperation("Enviando mensagem…", async () => {
 			if (requestId) {
 				const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/support-requests/${requestId}/messages`, {
 					method: "POST",
 					headers: { "Content-Type": "application/json" },
 					body: JSON.stringify({ message }),
-				}).catch(handleConnectionError);
+				});
 				checkResponse(response);
+
 				const turn: ConversationTurn = await response.json();
-				setMessages((history) => [...history, turn.message, ...(turn.reply ? [turn.reply] : [])]);
-				if (reviewRequired(turn.replyStatus)) {
+				const newMessages = [turn.message];
+				if (turn.reply) {
+					newMessages.push(turn.reply);
+				}
+				setMessages((history) => [...history, ...newMessages]);
+				if (turn.replyStatus === "NEEDS_REVIEW") {
 					setNeedsReview(true);
 				}
 				setRecovery(turn.replyError ? "draft-reply" : null);
-				return;
+				return true;
 			}
 
 			const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/support-requests`, {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({ userId, orderId, message }),
-			}).catch(handleConnectionError);
+			});
 			checkResponse(response);
+
 			const request: SupportRequest = await response.json();
 			const opening: SupportMessage[] = [{ id: "opening-customer", role: "CUSTOMER", message }];
 			if (request.reply !== null) {
@@ -120,51 +109,106 @@ export const SupportChat = ({ userId, orderId, orderNumber, onReset }: SupportCh
 			}
 			setRequestId(request.id);
 			setMessages(opening);
-			setNeedsReview(reviewRequired(request.replyStatus));
+			setNeedsReview(request.replyStatus === "NEEDS_REVIEW");
 			setRecovery(getRecovery(request));
-		});
+			return true;
+		} catch (error) {
+			if (error instanceof Error) {
+				setError(error.message);
+				return false;
+			}
+			setError("Não foi possível concluir a operação.");
+			return false;
+		} finally {
+			operationInProgress.current = false;
+			setBusy(null);
+		}
 	};
 
 	const refreshHistory = async (id: string) => {
-		const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/support-requests/${id}`).catch(handleConnectionError);
+		const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/support-requests/${id}`);
 		checkResponse(response);
+
 		const conversation: Conversation = await response.json();
+		const requiresReview = conversation.replyStatus === "NEEDS_REVIEW";
 		setMessages(conversation.messages);
-		setNeedsReview(reviewRequired(conversation.replyStatus));
+		setNeedsReview(requiresReview);
 		if (conversation.status === "FAILED") {
 			setRecovery("retry");
 		}
-		if (reviewRequired(conversation.replyStatus)) {
+		if (requiresReview) {
 			setRecovery(null);
 		}
 	};
 
-	const recover = () => {
-		if (!requestId || !recovery) {
+	const handleRecovery = async () => {
+		if (!requestId || !recovery || operationInProgress.current) {
 			return;
 		}
 
-		void runOperation("Aguarde, tentando novamente…", async () => {
-			const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/support-requests/${requestId}/${recovery}`, { method: "POST" }).catch(handleConnectionError);
+		operationInProgress.current = true;
+		setBusy("Aguarde, tentando novamente…");
+		setError(null);
+
+		try {
+			if (!process.env.NEXT_PUBLIC_API_URL) {
+				throw new Error("Configure NEXT_PUBLIC_API_URL para acessar a API.");
+			}
+
+			const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/support-requests/${requestId}/${recovery}`, {
+				method: "POST",
+			});
 			checkResponse(response);
+
 			if (recovery === "retry") {
 				const request: SupportRequest = await response.json();
 				setRecovery(getRecovery(request));
-				setNeedsReview(reviewRequired(request.replyStatus));
+				setNeedsReview(request.replyStatus === "NEEDS_REVIEW");
 				if (request.status === "FAILED") {
 					throw new Error("A triagem ainda está indisponível. Tente novamente em instantes.");
 				}
 			} else {
 				const result: DraftReplyResult = await response.json();
 				setRecovery(null);
-				setNeedsReview(reviewRequired(result.status));
+				setNeedsReview(result.status === "NEEDS_REVIEW");
 			}
 			await refreshHistory(requestId);
-		});
+		} catch (error) {
+			if (error instanceof Error) {
+				setError(error.message);
+				return;
+			}
+			setError("Não foi possível concluir a operação.");
+		} finally {
+			operationInProgress.current = false;
+			setBusy(null);
+		}
 	};
 
-	const handleRefresh = () => {
-		void runOperation("Carregando histórico…", () => refreshHistory(requestId));
+	const handleRefresh = async () => {
+		if (!requestId || operationInProgress.current) {
+			return;
+		}
+		operationInProgress.current = true;
+		setBusy("Carregando histórico…");
+		setError(null);
+
+		try {
+			if (!process.env.NEXT_PUBLIC_API_URL) {
+				throw new Error("Configure NEXT_PUBLIC_API_URL para acessar a API.");
+			}
+
+			await refreshHistory(requestId);
+		} catch (error) {
+			if (error instanceof Error) {
+				setError(error.message);
+				return;
+			}
+			setError("Não foi possível concluir a operação.");
+		} finally {
+			operationInProgress.current = false;
+			setBusy(null);
+		}
 	};
 
 	const handleReset = () => {
@@ -173,7 +217,7 @@ export const SupportChat = ({ userId, orderId, orderNumber, onReset }: SupportCh
 		}
 	};
 
-	const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+	const handleSubmit = async (event: SubmitEvent<HTMLFormElement>) => {
 		event.preventDefault();
 		const message = draft.trim();
 		if (composerDisabled || !message) {
@@ -227,7 +271,7 @@ export const SupportChat = ({ userId, orderId, orderNumber, onReset }: SupportCh
 			{requestId && (
 				<div className="flex flex-wrap gap-2">
 					{recovery && (
-						<Button type="button" variant="outline" size="sm" disabled={Boolean(busy)} onClick={recover}>
+						<Button type="button" variant="outline" size="sm" disabled={Boolean(busy)} onClick={handleRecovery}>
 							{recovery === "retry" ? "Tentar novamente" : "Tentar gerar resposta"}
 						</Button>
 					)}
